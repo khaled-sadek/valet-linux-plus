@@ -3,7 +3,7 @@
 set -e
 
 SOURCE="${BASH_SOURCE[0]}"
-SUDO_COMMANDS="uninstall install start restart stop unsecure secure use isolate unisolate proxy unproxy"
+SUDO_COMMANDS="uninstall install start restart stop unsecure secure use isolate unisolate proxy unproxy ext:enable ext:install ext:disable ext:config ext:config:reset ext:xdebug"
 HOME_PATH=$HOME
 
 function check_dependencies() {

@@ -19,9 +19,10 @@ if [ -f "$CONFIG_FILE" ]; then
     # Read the paths array from the JSON file
     while IFS= read -r path; do
         path="${path%/}"
-        if [[ -n "$path" && ("$PWD" == "$path" || "$PWD" == "$path/"*) ]]; then
+        if [[ -n "$path" && ("$PWD" == "$path/"*) ]]; then
+            REL_PATH="${PWD#"$path"/}"
+            SITE_NAME="${REL_PATH%%/*}"
             IS_PWD_MATCHED=true
-            SITE_NAME=$(basename "$PWD")
             break
         fi
     done < <(jq -r '(.paths // []) | .[]' "$CONFIG_FILE")

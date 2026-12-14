@@ -17,8 +17,13 @@ namespace Valet\Facades;
  * @method static string       normalizePhpVersion(string $version)
  * @method static string       validateVersion($version)
  * @method static string       fpmSocketFile($version)
- * @method static void         updateHomePath(string $oldHomePath, string $newHomePath)
- * @method static void         stopIfUnused(string $version)
+ * @method static void               updateHomePath(string $oldHomePath, string $newHomePath)
+ * @method static void               stopIfUnused(string $version)
+ * @method static array<int, string>   loadedExtensions(?string $version = null)
+ * @method static array<string, mixed> extensionStatus(string $extension, ?string $version = null)
+ * @method static bool                 enableExtension(string $extension, ?string $version = null, bool $restartFpm = true)
+ * @method static bool                 disableExtension(string $extension, ?string $version = null, bool $restartFpm = true)
+ * @method static array<int, string>   confDirsForVersion(?string $version = null)
  */
 class PhpFpm extends Facade
 {

@@ -47,7 +47,7 @@ class SiteIsolate
             $this->validateIsolationVersion($version);
 
             $fpmName = $this->pm->getPhpFpmName($version);
-            if (!$this->pm->installed($fpmName)) {
+            if (!$this->pm->installed($fpmName) || !$this->files->exists(PhpFpmFacade::fpmSocketFile($version))) {
                 PhpFpmFacade::install($version);
             }
 
@@ -62,7 +62,7 @@ class SiteIsolate
             PhpFpmFacade::restart($version);
             NginxFacade::restart();
 
-            $this->addBinFileToConfig($version, $directory);
+            $this->addBinFileToConfig($version, $this->removeTld($site));
         } catch (DomainException $exception) {
             Writer::error($exception->getMessage());
             return false;
@@ -87,7 +87,7 @@ class SiteIsolate
         }
         NginxFacade::restart();
 
-        $this->removeBinFromConfig($directory);
+        $this->removeBinFromConfig($this->removeTld($site));
     }
 
     /**
@@ -197,25 +197,23 @@ class SiteIsolate
         }
     }
 
-    private function addBinFileToConfig(string $version, string $directoryName): void
+    private function addBinFileToConfig(string $version, string $siteName): void
     {
-        $directoryName = $this->removeTld($directoryName);
         $cliPath = $this->pm->getPhpCliPath($version);
         $binaryFile = DevToolsFacade::getBin(basename($cliPath), ['/usr/local/bin/php']);
         /** @var array<string, string> $isolatedConfig */
         $isolatedConfig = $this->config->get('isolated_versions', []);
 
-        $isolatedConfig[$directoryName] = $binaryFile;
+        $isolatedConfig[$siteName] = $binaryFile;
         $this->config->set('isolated_versions', $isolatedConfig);
     }
 
-    private function removeBinFromConfig(string $directoryName): void
+    private function removeBinFromConfig(string $siteName): void
     {
-        $directoryName = $this->removeTld($directoryName);
         /** @var array<string, string> $isolatedConfig */
         $isolatedConfig = $this->config->get('isolated_versions', []);
-        if (isset($isolatedConfig[$directoryName])) {
-            unset($isolatedConfig[$directoryName]);
+        if (isset($isolatedConfig[$siteName])) {
+            unset($isolatedConfig[$siteName]);
             $this->config->set('isolated_versions', $isolatedConfig);
         }
     }

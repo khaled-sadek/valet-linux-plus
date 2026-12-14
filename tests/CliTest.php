@@ -3,6 +3,7 @@
 namespace Valet\Tests;
 
 use ConsoleComponents\Writer;
+use DomainException;
 use Mockery;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Valet\Configuration;
@@ -12,6 +13,7 @@ use Valet\Filesystem;
 use Valet\Mysql;
 use Valet\Nginx;
 use Valet\Ngrok;
+use Valet\PhpExtensionConfig;
 use Valet\PhpFpm;
 use Valet\Site;
 use Valet\SiteIsolate;
@@ -790,7 +792,7 @@ class CliTest extends TestCase
         $this->assertStringContainsString(
             \sprintf(
                 'You can still use any version from [%s] list using `valet isolate` command',
-                '7.0, 7.1, 7.2, 7.3, 7.4, 8.0, 8.1, 8.2, 8.3, 8.4, 8.5',
+                '7.0, 7.1, 7.2, 7.3, 7.4, 8.0, 8.1, 8.2, 8.3, 8.4, 8.5, 8.6',
             ),
             $content
         );
@@ -1194,5 +1196,440 @@ class CliTest extends TestCase
 
         $content = $output->fetch();
         $this->assertStringContainsString('Please provide ngrok auth token', $content);
+    }
+
+    /**
+     * @test
+     */
+    public function itWillListLoadedExtensions(): void
+    {
+        Writer::fake();
+
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        $phpFpm->shouldReceive('getCurrentVersion')->never();
+        $phpFpm->shouldReceive('normalizePhpVersion')->with('8.4')->once()->andReturn('8.4');
+        $phpFpm->shouldReceive('loadedExtensions')->with('8.4')->once()->andReturn(['bcmath', 'curl']);
+        swap(PhpFpm::class, $phpFpm);
+
+        $this->tester->run(['command' => 'ext:list', '--phpVersion' => '8.4']);
+
+        $this->tester->assertCommandIsSuccessful();
+
+        /** @var BufferedOutput $output */
+        $output = Writer::output();
+        $content = $output->fetch();
+        $this->assertStringContainsString('Loaded Extensions (PHP 8.4)', $content);
+        $this->assertStringContainsString('bcmath', $content);
+        $this->assertStringContainsString('curl', $content);
+    }
+
+    /**
+     * @test
+     */
+    public function itWillShowExtensionStatusTable(): void
+    {
+        Writer::fake();
+
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        $phpFpm->shouldReceive('getCurrentVersion')->never();
+        $phpFpm->shouldReceive('normalizePhpVersion')->with('8.5')->once()->andReturn('8.5');
+        $phpFpm->shouldReceive('extensionStatus')->with('imagick', '8.5')->once()->andReturn([
+            'extension'   => 'imagick',
+            'php_version' => '8.5',
+            'status'      => 'Enabled',
+            'installed'   => true,
+            'enabled'     => true,
+            'package'     => 'php85-imagick',
+        ]);
+        $phpFpm->shouldReceive('extensionStatus')->with('xdebug', '8.5')->once()->andReturn([
+            'extension'   => 'xdebug',
+            'php_version' => '8.5',
+            'status'      => 'Disabled',
+            'installed'   => true,
+            'enabled'     => false,
+            'package'     => 'php85-xdebug',
+        ]);
+        $phpFpm->shouldReceive('extensionStatus')->with('opcache', '8.5')->once()->andReturn([
+            'extension'   => 'opcache',
+            'php_version' => '8.5',
+            'status'      => 'Enabled (Core)',
+            'installed'   => true,
+            'enabled'     => true,
+            'package'     => 'Built-in',
+        ]);
+        swap(PhpFpm::class, $phpFpm);
+
+        $this->tester->run(['command' => 'ext:status', 'extensions' => ['imagick', 'xdebug', 'opcache'], '--phpVersion' => '8.5']);
+        $this->tester->assertCommandIsSuccessful();
+
+        /** @var BufferedOutput $output */
+        $output = Writer::output();
+        $content = $output->fetch();
+        $this->assertStringContainsString('Extension', $content);
+        $this->assertStringContainsString('imagick', $content);
+        $this->assertStringContainsString('php85-imagick', $content);
+        $this->assertStringContainsString('Disabled', $content);
+        $this->assertStringContainsString('Enabled (Core)', $content);
+        $this->assertStringContainsString('Built-in', $content);
+    }
+
+    /**
+     * @test
+     */
+    public function itWillEnableAndInstallExtensionsAndRestartFpmOnce(): void
+    {
+        Writer::fake();
+
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        $phpFpm->shouldReceive('normalizePhpVersion')->with('8.4')->twice()->andReturn('8.4');
+        $phpFpm->shouldReceive('enableExtension')->with('exif', '8.4', false)->twice()->andReturnTrue();
+        $phpFpm->shouldReceive('enableExtension')->with('redis', '8.4', false)->twice()->andReturnTrue();
+        $phpFpm->shouldReceive('restart')->with('8.4')->twice();
+        swap(PhpFpm::class, $phpFpm);
+
+        $this->tester->run(['command' => 'ext:enable', 'extensions' => ['exif', 'redis'], '--phpVersion' => '8.4']);
+        $this->tester->assertCommandIsSuccessful();
+
+        $this->tester->run(['command' => 'ext:install', 'extensions' => ['exif', 'redis'], '--phpVersion' => '8.4']);
+        $this->tester->assertCommandIsSuccessful();
+    }
+
+    /**
+     * @test
+     */
+    public function itWillDisableExtensionsAndSkipRestartWhenNoneDisabled(): void
+    {
+        Writer::fake();
+
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        $phpFpm->shouldReceive('getCurrentVersion')->twice()->andReturn('8.5');
+        $phpFpm->shouldReceive('normalizePhpVersion')->with('8.5')->twice()->andReturn('8.5');
+        $phpFpm->shouldReceive('disableExtension')->with('xdebug', '8.5', false)->once()->andReturnTrue();
+        $phpFpm->shouldReceive('disableExtension')->with('opcache', '8.5', false)->once()->andReturnFalse();
+        $phpFpm->shouldReceive('restart')->with('8.5')->once();
+        swap(PhpFpm::class, $phpFpm);
+
+        $this->tester->run(['command' => 'ext:disable', 'extensions' => ['xdebug']]);
+        $this->tester->assertCommandIsSuccessful();
+
+        $this->tester->run(['command' => 'ext:disable', 'extensions' => ['opcache']]);
+        $this->tester->assertCommandIsSuccessful();
+    }
+
+    /**
+     * @test
+     */
+    public function itWillValidateExtensionCommandArgumentsAndPhpVersion(): void
+    {
+        Writer::fake();
+
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        $phpFpm->shouldReceive('normalizePhpVersion')->with('invalid')->times(3)->andReturn('');
+        $phpFpm->shouldReceive('loadedExtensions')->never();
+        $phpFpm->shouldReceive('extensionStatus')->never();
+        $phpFpm->shouldReceive('enableExtension')->never();
+        $phpFpm->shouldReceive('disableExtension')->never();
+        swap(PhpFpm::class, $phpFpm);
+
+        $this->tester->run(['command' => 'ext:enable']);
+        $this->tester->run(['command' => 'ext:status']);
+        $this->assertStringContainsString('Please provide at least one PHP extension name.', Writer::output()->fetch());
+
+        $this->tester->run(['command' => 'ext:list', '--phpVersion' => 'invalid']);
+        $this->tester->run(['command' => 'ext:status', 'extensions' => ['imagick'], '--phpVersion' => 'invalid']);
+        $this->tester->run(['command' => 'ext:disable', 'extensions' => ['xdebug'], '--phpVersion' => 'invalid']);
+        $this->assertStringContainsString('Invalid PHP version [invalid] specified.', Writer::output()->fetch());
+    }
+
+    /**
+     * @test
+     */
+    public function itUsesIsolatedSitePhpVersionForExtCommandsWhenInIsolatedDirectory(): void
+    {
+        Writer::fake();
+
+        $site = Mockery::mock(Site::class);
+        $site->shouldReceive('getSiteUrl')->with('.')->times(4)->andReturn('app.test');
+        $site->shouldReceive('phpRcVersion')->never();
+        swap(Site::class, $site);
+
+        $siteIsolate = Mockery::mock(SiteIsolate::class);
+        $siteIsolate->shouldReceive('isolatedPhpVersion')->with('app.test')->times(4)->andReturn('8.4');
+        swap(SiteIsolate::class, $siteIsolate);
+
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        $phpFpm->shouldReceive('getCurrentVersion')->never();
+        $phpFpm->shouldReceive('normalizePhpVersion')->with('8.4')->times(4)->andReturn('8.4');
+        $phpFpm->shouldReceive('normalizePhpVersion')->with('8.5')->once()->andReturn('8.5');
+        $phpFpm->shouldReceive('loadedExtensions')->with('8.4')->once()->andReturn(['bcmath', 'curl']);
+        $phpFpm->shouldReceive('loadedExtensions')->with('8.5')->once()->andReturn(['zip']);
+        $phpFpm->shouldReceive('extensionStatus')->with('imagick', '8.4')->once()->andReturn([
+            'extension'   => 'imagick',
+            'php_version' => '8.4',
+            'status'      => 'Not Installed',
+            'installed'   => false,
+            'enabled'     => false,
+            'package'     => 'php84-imagick',
+        ]);
+        $phpFpm->shouldReceive('enableExtension')->with('exif', '8.4', false)->once()->andReturnTrue();
+        $phpFpm->shouldReceive('disableExtension')->with('xdebug', '8.4', false)->once()->andReturnTrue();
+        $phpFpm->shouldReceive('restart')->with('8.4')->twice();
+        swap(PhpFpm::class, $phpFpm);
+
+        $this->tester->run(['command' => 'ext:list']);
+        $this->tester->assertCommandIsSuccessful();
+
+        $this->tester->run(['command' => 'ext:status', 'extensions' => ['imagick']]);
+        $this->tester->assertCommandIsSuccessful();
+
+        $this->tester->run(['command' => 'ext:enable', 'extensions' => ['exif']]);
+        $this->tester->assertCommandIsSuccessful();
+
+        $this->tester->run(['command' => 'ext:disable', 'extensions' => ['xdebug']]);
+        $this->tester->assertCommandIsSuccessful();
+
+        // Explicit --phpVersion overrides directory isolation.
+        $this->tester->run(['command' => 'ext:list', '--phpVersion' => '8.5']);
+        $this->tester->assertCommandIsSuccessful();
+
+        $content = Writer::output()->fetch();
+        $this->assertStringContainsString('Loaded Extensions (PHP 8.4)', $content);
+        $this->assertStringContainsString('Not Installed', $content);
+        $this->assertStringContainsString('Loaded Extensions (PHP 8.5)', $content);
+    }
+
+    /**
+     * @test
+     */
+    public function itFallsBackToValetPhpRcForExtCommandsWhenSiteIsNotIsolated(): void
+    {
+        Writer::fake();
+
+        $site = Mockery::mock(Site::class);
+        $site->shouldReceive('getSiteUrl')->with('.')->once()->andReturn('app.test');
+        $site->shouldReceive('phpRcVersion')->with('.')->once()->andReturn('8.3');
+        swap(Site::class, $site);
+
+        $siteIsolate = Mockery::mock(SiteIsolate::class);
+        $siteIsolate->shouldReceive('isolatedPhpVersion')->with('app.test')->once()->andReturnNull();
+        swap(SiteIsolate::class, $siteIsolate);
+
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        $phpFpm->shouldReceive('getCurrentVersion')->never();
+        $phpFpm->shouldReceive('normalizePhpVersion')->with('8.3')->once()->andReturn('8.3');
+        $phpFpm->shouldReceive('loadedExtensions')->with('8.3')->once()->andReturn(['curl']);
+        swap(PhpFpm::class, $phpFpm);
+
+        $this->tester->run(['command' => 'ext:list']);
+        $this->tester->assertCommandIsSuccessful();
+
+        $this->assertStringContainsString('Loaded Extensions (PHP 8.3)', Writer::output()->fetch());
+    }
+
+    /**
+     * @test
+     */
+    public function itResolvesWhichPhpUsingCurrentSiteIsolationAndFallback(): void
+    {
+        $site = Mockery::mock(Site::class);
+        $site->shouldReceive('getSiteUrl')->with('.')->once()->andReturn('acceptix.test');
+        $site->shouldReceive('getSiteUrl')->with('.')->once()->andThrow(new DomainException('Not found'));
+        $site->shouldReceive('phpRcVersion')->with('explicit-site')->once()->andReturn('8.3');
+        $site->shouldReceive('phpRcVersion')->with(basename((string) getcwd()))->once()->andReturnNull();
+        swap(Site::class, $site);
+
+        $siteIsolate = Mockery::mock(SiteIsolate::class);
+        $siteIsolate->shouldReceive('isolatedPhpVersion')->with('acceptix.test')->once()->andReturn('8.4');
+        $siteIsolate->shouldReceive('isolatedPhpVersion')->with(basename((string) getcwd()) . '.test')->once()->andReturnNull();
+        $siteIsolate->shouldReceive('isolatedPhpVersion')->with('explicit-site.test')->once()->andReturnNull();
+        swap(SiteIsolate::class, $siteIsolate);
+
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        $phpFpm->shouldReceive('getPhpExecutablePath')->with('8.4')->once()->andReturn('/usr/bin/php84');
+        $phpFpm->shouldReceive('getPhpExecutablePath')->with(null)->once()->andReturn('/usr/bin/php85');
+        $phpFpm->shouldReceive('getPhpExecutablePath')->with('8.3')->once()->andReturn('/usr/bin/php83');
+        swap(PhpFpm::class, $phpFpm);
+
+        ob_start();
+        $this->tester->run(['command' => 'which-php']);
+        $out1 = ob_get_clean();
+        $this->assertSame('/usr/bin/php84', $out1);
+
+        ob_start();
+        $this->tester->run(['command' => 'which-php']);
+        $out2 = ob_get_clean();
+        $this->assertSame('/usr/bin/php85', $out2);
+
+        ob_start();
+        $this->tester->run(['command' => 'which-php', 'site' => 'explicit-site']);
+        $out3 = ob_get_clean();
+        $this->assertSame('/usr/bin/php83', $out3);
+    }
+
+    /**
+     * @test
+     */
+    public function itWillInspectExtensionConfigAndListPresets(): void
+    {
+        Writer::fake();
+
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        $phpFpm->shouldReceive('normalizePhpVersion')->with('8.4')->once()->andReturn('8.4');
+        swap(PhpFpm::class, $phpFpm);
+
+        $extensionConfig = Mockery::mock(PhpExtensionConfig::class);
+        $extensionConfig->shouldReceive('getConfig')->with('xdebug', '8.4')->once()->andReturn([
+            'extension'      => 'xdebug',
+            'php_version'    => '8.4',
+            'override_files' => ['/etc/php/8.4/fpm/conf.d/99-valet-xdebug.ini'],
+            'overrides'      => ['xdebug.mode' => 'debug'],
+            'effective'      => ['xdebug.mode' => 'debug', 'xdebug.client_port' => '9003'],
+            'directives'     => [
+                'xdebug.client_port' => ['effective' => '9003', 'override' => null],
+                'xdebug.mode'        => ['effective' => 'debug', 'override' => 'debug'],
+            ],
+        ]);
+        $extensionConfig->shouldReceive('presets')->with('xdebug')->once()->andReturn([
+            'off'   => ['xdebug.mode' => 'off'],
+            'debug' => ['xdebug.mode' => 'debug'],
+        ]);
+        swap(PhpExtensionConfig::class, $extensionConfig);
+
+        $this->tester->run(['command' => 'ext:config', 'extension' => 'xdebug', '--phpVersion' => '8.4']);
+        $this->tester->assertCommandIsSuccessful();
+
+        $content = Writer::output()->fetch();
+        $this->assertStringContainsString('Directive', $content);
+        $this->assertStringContainsString('Effective', $content);
+        $this->assertStringContainsString('Valet Override', $content);
+        $this->assertStringContainsString('xdebug.client_port', $content);
+        $this->assertStringContainsString('9003', $content);
+        $this->assertStringContainsString('Available presets (--preset=): off, debug', $content);
+    }
+
+    /**
+     * @test
+     */
+    public function itWillSetExtensionConfigWithPresetAndExplicitOverrides(): void
+    {
+        Writer::fake();
+
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        $phpFpm->shouldReceive('normalizePhpVersion')->with('8.4')->twice()->andReturn('8.4');
+        swap(PhpFpm::class, $phpFpm);
+
+        $extensionConfig = Mockery::mock(PhpExtensionConfig::class);
+        $extensionConfig->shouldReceive('applyPreset')
+            ->with('xdebug', 'debug', '8.4', true, ['client_port' => '9004'])
+            ->once()
+            ->andReturnTrue();
+        $extensionConfig->shouldReceive('setConfig')
+            ->with('opcache', ['memory_consumption' => '512'], '8.4')
+            ->once()
+            ->andReturnTrue();
+        swap(PhpExtensionConfig::class, $extensionConfig);
+
+        $this->tester->run([
+            'command'      => 'ext:config',
+            'extension'    => 'xdebug',
+            'settings'     => ['client_port=9004'],
+            '--preset'     => 'debug',
+            '--phpVersion' => '8.4',
+        ]);
+        $this->tester->assertCommandIsSuccessful();
+
+        $this->tester->run([
+            'command'      => 'ext:config',
+            'extension'    => 'opcache',
+            'settings'     => ['memory_consumption=512'],
+            '--phpVersion' => '8.4',
+        ]);
+        $this->tester->assertCommandIsSuccessful();
+    }
+
+    /**
+     * @test
+     */
+    public function itWillRejectMalformedSettingInExtConfig(): void
+    {
+        Writer::fake();
+
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        $phpFpm->shouldReceive('normalizePhpVersion')->with('8.4')->once()->andReturn('8.4');
+        swap(PhpFpm::class, $phpFpm);
+
+        $extensionConfig = Mockery::mock(PhpExtensionConfig::class);
+        $extensionConfig->shouldReceive('setConfig')->never();
+        $extensionConfig->shouldReceive('applyPreset')->never();
+        swap(PhpExtensionConfig::class, $extensionConfig);
+
+        $this->tester->run([
+            'command'      => 'ext:config',
+            'extension'    => 'xdebug',
+            'settings'     => ['missing_equals'],
+            '--phpVersion' => '8.4',
+        ]);
+        $this->tester->assertCommandIsSuccessful();
+
+        $this->assertStringContainsString('Invalid setting [missing_equals]. Expected key=value format.', Writer::output()->fetch());
+    }
+
+    /**
+     * @test
+     */
+    public function itWillResetExtensionConfig(): void
+    {
+        Writer::fake();
+
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        $phpFpm->shouldReceive('normalizePhpVersion')->with('8.4')->once()->andReturn('8.4');
+        swap(PhpFpm::class, $phpFpm);
+
+        $extensionConfig = Mockery::mock(PhpExtensionConfig::class);
+        $extensionConfig->shouldReceive('resetConfig')->with('xdebug', '8.4')->once()->andReturnTrue();
+        swap(PhpExtensionConfig::class, $extensionConfig);
+
+        $this->tester->run([
+            'command'      => 'ext:config:reset',
+            'extension'    => 'xdebug',
+            '--phpVersion' => '8.4',
+        ]);
+        $this->tester->assertCommandIsSuccessful();
+    }
+
+    /**
+     * @test
+     */
+    public function itWillShowAndSetXdebugModes(): void
+    {
+        Writer::fake();
+
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        $phpFpm->shouldReceive('normalizePhpVersion')->with('8.4')->twice()->andReturn('8.4');
+        swap(PhpFpm::class, $phpFpm);
+
+        $extensionConfig = Mockery::mock(PhpExtensionConfig::class);
+        $extensionConfig->shouldReceive('xdebugStatus')->with('8.4')->once()->andReturn([
+            'php_version'        => '8.4',
+            'enabled'            => true,
+            'mode'               => 'debug',
+            'client_host'        => '127.0.0.1',
+            'client_port'        => '9003',
+            'start_with_request' => 'yes',
+            'override_files'     => ['/etc/php/8.4/fpm/conf.d/99-valet-xdebug.ini'],
+        ]);
+        $extensionConfig->shouldReceive('setXdebugMode')->with('debug,coverage', '8.4')->once()->andReturnTrue();
+        swap(PhpExtensionConfig::class, $extensionConfig);
+
+        $this->tester->run(['command' => 'ext:xdebug', '--phpVersion' => '8.4']);
+        $this->tester->assertCommandIsSuccessful();
+
+        $content = Writer::output()->fetch();
+        $this->assertStringContainsString('xdebug.mode', $content);
+        $this->assertStringContainsString('9003', $content);
+        $this->assertStringContainsString('/etc/php/8.4/fpm/conf.d/99-valet-xdebug.ini', $content);
+
+        $this->tester->run(['command' => 'ext:xdebug', 'modes' => 'debug,coverage', '--phpVersion' => '8.4']);
+        $this->tester->assertCommandIsSuccessful();
     }
 }

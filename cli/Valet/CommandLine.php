@@ -41,23 +41,28 @@ class CommandLine
     /**
      * Run the given command.
      */
-    public function runAsUser(string $command, callable $onError = null): string
+    public function runAsUser(string $command, callable $onError = null, bool $tty = false): string
     {
-        return $this->runCommand('sudo -u '.user().' '.$command, $onError);
+        return $this->runCommand('sudo -u '.user().' '.$command, $onError, $tty);
     }
 
     /**
      * Run the given command.
      */
-    private function runCommand(string $command, callable $onError = null): string
+    private function runCommand(string $command, callable $onError = null, bool $tty = false): string
     {
         $onError = $onError ?: function () {
         };
 
         $process = Process::fromShellCommandline($command);
+        $process->setTimeout(null);
+
+        if ($tty && Process::isTtySupported()) {
+            $process->setTty(true);
+        }
 
         $processOutput = '';
-        $process->setTimeout(null)->run(function ($type, $line) use (&$processOutput) {
+        $process->run(function ($type, $line) use (&$processOutput) {
             $processOutput .= $line;
         });
 

@@ -276,6 +276,26 @@ class PackageManagersTest extends TestCase
     }
 
     /**
+     * @test
+     * @dataProvider packageManagerClassesProvider
+     * @param class-string<PackageManager> $managerClass
+     */
+    public function itInstallsOnlyMissingPackagesWhenGivenMultipleTargets(string $managerClass): void
+    {
+        Writer::fake();
+
+        $cli = Mockery::mock(CommandLine::class);
+        $pm = Mockery::mock($managerClass, [$cli, Mockery::mock(ServiceManager::class)])->makePartial();
+
+        $pm->shouldReceive('installed')->once()->with('php84-cli')->andReturnTrue();
+        $pm->shouldReceive('installed')->once()->with('php84-bcmath')->andReturnFalse();
+        $pm->shouldReceive('installed')->once()->with('php84-sqlite')->andReturnFalse();
+        $pm->shouldReceive('installOrFail')->once()->with('php84-bcmath php84-sqlite');
+
+        $pm->ensureInstalled('php84-cli php84-bcmath php84-sqlite');
+    }
+
+    /**
      * @return array<string, array{0: class-string<PackageManager>}>
      */
     public function packageManagerClassesProvider(): array

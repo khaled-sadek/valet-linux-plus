@@ -9,7 +9,7 @@ namespace Valet\Facades;
  * @method static void   quietlyAsUser(string $command)
  * @method static void   passthru(string $command)
  * @method static string run(string $command, callable $onError = null)
- * @method static string runAsUser(string $command, callable $onError = null)
+ * @method static string runAsUser(string $command, callable $onError = null, bool $tty = false)
  */
 class CommandLine extends Facade
 {

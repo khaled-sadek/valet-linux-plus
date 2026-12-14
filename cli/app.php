@@ -12,6 +12,7 @@ use Valet\Facades\Mailpit;
 use Valet\Facades\Mysql;
 use Valet\Facades\Nginx;
 use Valet\Facades\Ngrok;
+use Valet\Facades\PhpExtensionConfig;
 use Valet\Facades\PhpFpm;
 use Valet\Facades\Requirements;
 use Valet\Facades\Site;
@@ -563,6 +564,288 @@ if (is_dir(VALET_HOME_PATH)) {
         ]
     );
 
+    $resolveTargetPhpVersion = function (?string $phpVersion = null): string {
+        if ($phpVersion !== null && $phpVersion !== '') {
+            return PhpFpm::normalizePhpVersion($phpVersion);
+        }
+
+        try {
+            $siteUrl = Site::getSiteUrl('.');
+            $isolatedVersion = SiteIsolate::isolatedPhpVersion($siteUrl);
+            if ($isolatedVersion) {
+                return PhpFpm::normalizePhpVersion($isolatedVersion);
+            }
+
+            $rcVersion = Site::phpRcVersion('.');
+            if ($rcVersion) {
+                return PhpFpm::normalizePhpVersion($rcVersion);
+            }
+        } catch (\DomainException $e) {
+            // Not inside a served Valet site directory; fall back to global PHP version.
+        }
+
+        return PhpFpm::normalizePhpVersion(PhpFpm::getCurrentVersion());
+    };
+
+    /**
+     * List loaded PHP extensions for the current or specified PHP version.
+     */
+    $app->command('ext:list [--phpVersion=]', function ($phpVersion = null) use ($resolveTargetPhpVersion) {
+        $version = $resolveTargetPhpVersion($phpVersion);
+        if ($version === '') {
+            Writer::error(sprintf('Invalid PHP version [%s] specified.', (string) $phpVersion));
+            return;
+        }
+
+        $extensions = PhpFpm::loadedExtensions($version);
+        Writer::table(
+            ['Loaded Extensions (PHP ' . $version . ')'],
+            array_map(fn (string $extension): array => [$extension], $extensions)
+        );
+    })->descriptions('List loaded PHP extensions for the current or specified PHP version', [
+        '--phpVersion' => 'PHP version to inspect (e.g. 8.4 or 8.5)',
+    ]);
+
+    /**
+     * Check the status of one or more PHP extensions.
+     */
+    $app->command('ext:status [extensions]* [--phpVersion=]', function ($extensions, $phpVersion = null) use ($resolveTargetPhpVersion) {
+        if (empty($extensions)) {
+            Writer::error('Please provide at least one PHP extension name.');
+            return;
+        }
+
+        $targetVersion = $resolveTargetPhpVersion($phpVersion);
+        if ($targetVersion === '') {
+            Writer::error(sprintf('Invalid PHP version [%s] specified.', (string) $phpVersion));
+            return;
+        }
+
+        $rows = [];
+        foreach ($extensions as $extension) {
+            $info = PhpFpm::extensionStatus($extension, $targetVersion);
+            $rows[] = [
+                $info['extension'],
+                $info['php_version'],
+                $info['status'],
+                $info['installed'] ? 'Yes' : 'No',
+                $info['enabled'] ? 'Yes' : 'No',
+                $info['package'],
+            ];
+        }
+
+        Writer::table(
+            ['Extension', 'PHP', 'Status', 'Installed', 'Enabled', 'Package'],
+            $rows
+        );
+    })->descriptions('Check the status of one or more PHP extensions', [
+        'extensions'   => 'One or more extension names (e.g. imagick redis xdebug)',
+        '--phpVersion' => 'Target PHP version (e.g. 8.4 or 8.5)',
+    ]);
+
+    $enablePhpExtensions = function ($extensions, $phpVersion = null) use ($resolveTargetPhpVersion) {
+        if (empty($extensions)) {
+            Writer::error('Please provide at least one PHP extension name.');
+            return;
+        }
+
+        $targetVersion = $resolveTargetPhpVersion($phpVersion);
+        if ($targetVersion === '') {
+            Writer::error(sprintf('Invalid PHP version [%s] specified.', (string) $phpVersion));
+            return;
+        }
+
+        $enabledAny = false;
+        foreach ($extensions as $extension) {
+            if (PhpFpm::enableExtension($extension, $targetVersion, false)) {
+                $enabledAny = true;
+            }
+        }
+
+        if ($enabledAny) {
+            PhpFpm::restart($targetVersion);
+        }
+    };
+
+    /**
+     * Enable (and install if missing) one or more PHP extensions.
+     */
+    $app->command('ext:enable [extensions]* [--phpVersion=]', $enablePhpExtensions)
+        ->descriptions('Enable (and install if missing) one or more PHP extensions', [
+            'extensions'   => 'One or more extension names (e.g. exif redis xdebug)',
+            '--phpVersion' => 'Target PHP version (e.g. 8.4 or 8.5)',
+        ]);
+
+    /**
+     * Install and enable one or more PHP extensions.
+     */
+    $app->command('ext:install [extensions]* [--phpVersion=]', $enablePhpExtensions)
+        ->descriptions('Install and enable one or more PHP extensions', [
+            'extensions'   => 'One or more extension names (e.g. exif redis xdebug)',
+            '--phpVersion' => 'Target PHP version (e.g. 8.4 or 8.5)',
+        ]);
+
+    /**
+     * Disable one or more PHP extensions.
+     */
+    $app->command('ext:disable [extensions]* [--phpVersion=]', function ($extensions, $phpVersion = null) use ($resolveTargetPhpVersion) {
+        if (empty($extensions)) {
+            Writer::error('Please provide at least one PHP extension name.');
+            return;
+        }
+
+        $targetVersion = $resolveTargetPhpVersion($phpVersion);
+        if ($targetVersion === '') {
+            Writer::error(sprintf('Invalid PHP version [%s] specified.', (string) $phpVersion));
+            return;
+        }
+
+        $disabledAny = false;
+        foreach ($extensions as $extension) {
+            if (PhpFpm::disableExtension($extension, $targetVersion, false)) {
+                $disabledAny = true;
+            }
+        }
+
+        if ($disabledAny) {
+            PhpFpm::restart($targetVersion);
+        }
+    })->descriptions('Disable one or more PHP extensions', [
+        'extensions'   => 'One or more extension names (e.g. xdebug opcache)',
+        '--phpVersion' => 'Target PHP version (e.g. 8.4 or 8.5)',
+    ]);
+
+    /**
+     * Inspect or configure INI overrides for a PHP extension.
+     */
+    $app->command('ext:config extension [settings]* [--preset=] [--phpVersion=]', function (
+        $extension,
+        $settings = [],
+        $preset = null,
+        $phpVersion = null
+    ) use ($resolveTargetPhpVersion) {
+        $targetVersion = $resolveTargetPhpVersion($phpVersion);
+        if ($targetVersion === '') {
+            Writer::error(sprintf('Invalid PHP version [%s] specified.', (string) $phpVersion));
+            return;
+        }
+
+        $parsedSettings = [];
+        foreach ((array) $settings as $entry) {
+            if (!str_contains((string) $entry, '=')) {
+                Writer::error(sprintf('Invalid setting [%s]. Expected key=value format.', (string) $entry));
+                return;
+            }
+
+            [$key, $value] = explode('=', (string) $entry, 2);
+            $parsedSettings[$key] = $value;
+        }
+
+        try {
+            if ($preset !== null && $preset !== '') {
+                PhpExtensionConfig::applyPreset((string) $extension, (string) $preset, $targetVersion, true, $parsedSettings);
+                return;
+            }
+
+            if ($parsedSettings !== []) {
+                PhpExtensionConfig::setConfig((string) $extension, $parsedSettings, $targetVersion);
+                return;
+            }
+
+            $config = PhpExtensionConfig::getConfig((string) $extension, $targetVersion);
+            $rows = [];
+            foreach ($config['directives'] as $directive => $values) {
+                $rows[] = [
+                    $directive,
+                    $values['effective'] ?? '-',
+                    $values['override'] ?? '-',
+                ];
+            }
+
+            if ($rows !== []) {
+                Writer::table(['Directive', 'Effective', 'Valet Override'], $rows);
+            } else {
+                Writer::info(sprintf('No INI directives found for [%s] on PHP [%s].', $config['extension'], $targetVersion));
+            }
+
+            $availablePresets = array_keys(PhpExtensionConfig::presets($config['extension']));
+            if ($availablePresets !== []) {
+                Writer::info('Available presets (--preset=): ' . implode(', ', $availablePresets));
+            }
+        } catch (\InvalidArgumentException $e) {
+            Writer::error($e->getMessage());
+        }
+    })->descriptions('Inspect or configure INI overrides for a PHP extension', [
+        'extension'    => 'Extension name (e.g. xdebug opcache apcu)',
+        'settings'     => 'One or more key=value INI directives',
+        '--preset'     => 'Apply a curated preset (e.g. debug, off, dev, prod)',
+        '--phpVersion' => 'Target PHP version (e.g. 8.4 or 8.5)',
+    ]);
+
+    /**
+     * Reset Valet-managed INI overrides for a PHP extension.
+     */
+    $app->command('ext:config:reset extension [--phpVersion=]', function (
+        $extension,
+        $phpVersion = null
+    ) use ($resolveTargetPhpVersion) {
+        $targetVersion = $resolveTargetPhpVersion($phpVersion);
+        if ($targetVersion === '') {
+            Writer::error(sprintf('Invalid PHP version [%s] specified.', (string) $phpVersion));
+            return;
+        }
+
+        try {
+            PhpExtensionConfig::resetConfig((string) $extension, $targetVersion);
+        } catch (\InvalidArgumentException $e) {
+            Writer::error($e->getMessage());
+        }
+    })->descriptions('Remove Valet-managed INI overrides for a PHP extension', [
+        'extension'    => 'Extension name (e.g. xdebug opcache)',
+        '--phpVersion' => 'Target PHP version (e.g. 8.4 or 8.5)',
+    ]);
+
+    /**
+     * Inspect or set Xdebug 3 mode(s) for the current or specified PHP version.
+     */
+    $app->command('ext:xdebug [modes] [--phpVersion=]', function (
+        $modes = null,
+        $phpVersion = null
+    ) use ($resolveTargetPhpVersion) {
+        $targetVersion = $resolveTargetPhpVersion($phpVersion);
+        if ($targetVersion === '') {
+            Writer::error(sprintf('Invalid PHP version [%s] specified.', (string) $phpVersion));
+            return;
+        }
+
+        try {
+            if ($modes === null || $modes === '') {
+                $status = PhpExtensionConfig::xdebugStatus($targetVersion);
+                Writer::table(
+                    ['Extension', 'PHP', 'Enabled', 'xdebug.mode', 'client_host', 'client_port', 'start_with_request', 'Override File'],
+                    [[
+                        'xdebug',
+                        $status['php_version'],
+                        $status['enabled'] ? 'Yes' : 'No',
+                        $status['mode'] ?? '-',
+                        $status['client_host'] ?? '-',
+                        $status['client_port'] ?? '-',
+                        $status['start_with_request'] ?? '-',
+                        $status['override_files'] !== [] ? implode(', ', $status['override_files']) : 'None',
+                    ]]
+                );
+                return;
+            }
+
+            PhpExtensionConfig::setXdebugMode((string) $modes, $targetVersion);
+        } catch (\InvalidArgumentException $e) {
+            Writer::error($e->getMessage());
+        }
+    })->descriptions('Inspect or set Xdebug 3 modes (off, develop, coverage, debug, gcstats, profile, trace)', [
+        'modes'        => 'Comma-separated Xdebug 3 modes (e.g. debug,coverage or off)',
+        '--phpVersion' => 'Target PHP version (e.g. 8.4 or 8.5)',
+    ]);
+
     /**
      * List MySQL Database.
      */
@@ -768,13 +1051,23 @@ if (is_dir(VALET_HOME_PATH)) {
     /**
      * Get the PHP executable path for a site.
      */
-    $app->command('which-php [site]', function ($site) {
-        $site = basename($site ?: (string)getcwd());
-        $domain = Configuration::parseDomain($site);
-        $phpVersion = SiteIsolate::isolatedPhpVersion($domain);
-
-        if (!$phpVersion) {
-            $phpVersion = Site::phpRcVersion($site ?: basename(getcwd()));
+    $app->command('which-php [site]', function ($site = null) {
+        if ($site === null || $site === '' || $site === '.' || $site === './') {
+            try {
+                $domain = Site::getSiteUrl('.');
+                $phpVersion = SiteIsolate::isolatedPhpVersion($domain);
+                if (!$phpVersion) {
+                    $phpVersion = Site::phpRcVersion('.');
+                }
+            } catch (\DomainException $e) {
+                $siteName = basename((string) getcwd());
+                $domain = Configuration::parseDomain($siteName);
+                $phpVersion = SiteIsolate::isolatedPhpVersion($domain) ?: Site::phpRcVersion($siteName);
+            }
+        } else {
+            $siteName = basename($site);
+            $domain = Configuration::parseDomain($siteName);
+            $phpVersion = SiteIsolate::isolatedPhpVersion($domain) ?: Site::phpRcVersion($siteName);
         }
 
         echo PhpFpm::getPhpExecutablePath($phpVersion);

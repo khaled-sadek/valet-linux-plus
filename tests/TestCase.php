@@ -22,6 +22,7 @@ class TestCase extends PhpUnitTestCase
     public function tearDown(): void
     {
         \Mockery::close();
+        unset($this->app, $this->tester);
     }
 
     /**

@@ -42,18 +42,20 @@ class Site
     {
         $tld = $this->config->get('domain');
 
+        $servedSites = $this->servedSites();
+
         if ($directory == '.' || $directory == './') { // Allow user to use dot as current directory site `--site=.`
-            $directory = basename((string)getcwd());
+            $directory = $this->siteNameForCurrentDirectory($servedSites) ?? basename((string) getcwd());
+        } elseif (str_ends_with($directory, '.' . $tld)) {
+            $directory = substr($directory, 0, -strlen('.' . $tld)); // Remove .tld from site name if it was provided
         }
 
-        $directory = str_replace('.' . $tld, '', $directory); // Remove .tld from site name if it was provided
-
-        $servedSites = $this->servedSites();
-        if (!$servedSites->has($directory)) {
+        $resolvedDirectory = $this->resolveSiteKey($servedSites, $directory);
+        if ($resolvedDirectory === null) {
             throw new \DomainException("The [{$directory}] site could not be found in Valet's site list.");
         }
 
-        return $directory . '.' . $tld;
+        return $resolvedDirectory . '.' . $tld;
     }
 
     /**
@@ -62,8 +64,9 @@ class Site
     public function phpRcVersion(string $site): ?string
     {
         $servedSites = $this->servedSites();
-        if ($servedSites->has($site)) {
-            $sitePath = $servedSites->get($site);
+        $resolvedSite = $this->resolveSiteKey($servedSites, $site);
+        if ($resolvedSite !== null) {
+            $sitePath = $servedSites->get($resolvedSite);
             $path = $sitePath . '/.valetphprc';
 
             if ($this->files->exists($path)) {
@@ -71,6 +74,67 @@ class Site
             }
         }
         return null;
+    }
+
+    /**
+     * Resolve a site key from served sites, falling back to matching the current working directory
+     * when the requested site matches the directory basename.
+     *
+     * @param Collection<int|string, string> $servedSites
+     */
+    private function resolveSiteKey(Collection $servedSites, string $site): ?string
+    {
+        if ($servedSites->has($site)) {
+            return $site;
+        }
+
+        if ($site === '.' || $site === './') {
+            return $this->siteNameForCurrentDirectory($servedSites);
+        }
+
+        $cwd = (string) getcwd();
+        if ($cwd !== '' && $site === basename($cwd)) {
+            return $this->siteNameForCurrentDirectory($servedSites);
+        }
+
+        return null;
+    }
+
+    /**
+     * Find the served site that contains the current working directory.
+     *
+     * @param Collection<int|string, string> $servedSites
+     */
+    private function siteNameForCurrentDirectory(Collection $servedSites): ?string
+    {
+        $cwd = (string) getcwd();
+        $realCwd = realpath($cwd);
+        $candidates = array_values(array_unique(array_filter([
+            $realCwd !== false ? $realCwd : null,
+            $cwd,
+        ])));
+
+        $match = null;
+        $matchLength = -1;
+
+        foreach ($candidates as $path) {
+            $path = rtrim($path, '/');
+
+            foreach ($servedSites as $name => $sitePath) {
+                $sitePath = rtrim((string) $sitePath, '/');
+
+                if ($sitePath === '' || ($path !== $sitePath && !str_starts_with($path, $sitePath . '/'))) {
+                    continue;
+                }
+
+                if (strlen($sitePath) > $matchLength) {
+                    $match = (string) $name;
+                    $matchLength = strlen($sitePath);
+                }
+            }
+        }
+
+        return $match;
     }
 
     /**

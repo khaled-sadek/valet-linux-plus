@@ -57,8 +57,22 @@ class Dnf implements PackageManager
      */
     public function ensureInstalled(string $package): void
     {
-        if (!$this->installed($package)) {
-            $this->installOrFail($package);
+        $targets = preg_split('/\s+/', trim($package), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+
+        if (count($targets) <= 1) {
+            if (!$this->installed($package)) {
+                $this->installOrFail($package);
+            }
+
+            return;
+        }
+
+        $missing = array_values(array_filter($targets, function (string $target): bool {
+            return !$this->installed($target);
+        }));
+
+        if ($missing !== []) {
+            $this->installOrFail(implode(' ', $missing));
         }
     }
 

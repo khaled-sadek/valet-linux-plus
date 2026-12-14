@@ -347,4 +347,182 @@ class SiteIsolateTest extends TestCase
         $version = $this->siteIsolate->isolatedPhpVersion($site);
         $this->assertNull($version);
     }
+
+    /**
+     * @test
+     */
+    public function itInstallsAndConfiguresPhpFpmWhenInstalledButSocketFileIsMissing(): void
+    {
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        swap(PhpFpm::class, $phpFpm);
+        $nginx = Mockery::mock(Nginx::class);
+        swap(Nginx::class, $nginx);
+        $devTools = Mockery::mock(DevTools::class);
+        swap(DevTools::class, $devTools);
+
+        $this->site
+            ->shouldReceive('getSiteUrl')
+            ->with('backend')
+            ->once()
+            ->andReturn('acceptix.test');
+        $phpFpm->shouldReceive('normalizePhpVersion')
+            ->with('8.4')
+            ->once()
+            ->andReturn('8.4');
+
+        $this->packageManager
+            ->shouldReceive('getPhpFpmName')
+            ->with('8.4')
+            ->once()
+            ->andReturn('php84-fpm');
+
+        $this->packageManager
+            ->shouldReceive('installed')
+            ->with('php84-fpm')
+            ->once()
+            ->andReturnTrue();
+
+        $phpFpm->shouldReceive('fpmSocketFile')
+            ->with('8.4')
+            ->twice()
+            ->andReturn(VALET_HOME_PATH . '/valet84.sock');
+
+        $this->filesystem
+            ->shouldReceive('exists')
+            ->once()
+            ->with(VALET_HOME_PATH . '/valet84.sock')
+            ->andReturnFalse();
+
+        $phpFpm->shouldReceive('install')
+            ->with('8.4')
+            ->once();
+
+        $this->filesystem
+            ->shouldReceive('exists')
+            ->once()
+            ->with(VALET_HOME_PATH . '/Nginx/acceptix.test')
+            ->andReturnFalse();
+
+        $this->filesystem
+            ->shouldReceive('get')
+            ->once()
+            ->with(VALET_ROOT_PATH . '/cli/stubs/isolated.valet.conf')
+            ->andReturn('isolated stub content');
+
+        $this->siteSecure
+            ->shouldReceive('buildUnsecureNginxServer')
+            ->once()
+            ->with('acceptix.test', 'isolated stub content')
+            ->andReturn('rendered nginx conf');
+
+        $this->filesystem
+            ->shouldReceive('putAsUser')
+            ->once()
+            ->with(VALET_HOME_PATH . '/Nginx/acceptix.test', 'rendered nginx conf');
+
+        $phpFpm->shouldReceive('restart')
+            ->with('8.4')
+            ->once();
+
+        $nginx->shouldReceive('restart')
+            ->withNoArgs()
+            ->once();
+
+        $this->config
+            ->shouldReceive('get')
+            ->once()
+            ->with('domain')
+            ->andReturn('test');
+
+        $this->packageManager
+            ->shouldReceive('getPhpCliPath')
+            ->with('8.4')
+            ->once()
+            ->andReturn('/usr/bin/php84');
+
+        $devTools->shouldReceive('getBin')
+            ->once()
+            ->with('php84', ['/usr/local/bin/php'])
+            ->andReturn('/usr/bin/php84');
+
+        $this->config
+            ->shouldReceive('get')
+            ->once()
+            ->with('isolated_versions', [])
+            ->andReturn([]);
+
+        $this->config
+            ->shouldReceive('set')
+            ->once()
+            ->with('isolated_versions', ['acceptix' => '/usr/bin/php84']);
+
+        $this->assertTrue($this->siteIsolate->isolateDirectory('backend', '8.4'));
+    }
+
+    /**
+     * @test
+     */
+    public function itUsesResolvedSiteNameWhenUnIsolatingDirectoryWhoseBasenameDiffers(): void
+    {
+        $phpFpm = Mockery::mock(PhpFpm::class);
+        swap(PhpFpm::class, $phpFpm);
+        $nginx = Mockery::mock(Nginx::class);
+        swap(Nginx::class, $nginx);
+
+        $this->site
+            ->shouldReceive('getSiteUrl')
+            ->with('backend')
+            ->once()
+            ->andReturn('acceptix.test');
+
+        $this->filesystem
+            ->shouldReceive('exists')
+            ->once()
+            ->with(VALET_HOME_PATH . '/Nginx/acceptix.test')
+            ->andReturnTrue();
+
+        $this->filesystem
+            ->shouldReceive('get')
+            ->once()
+            ->with(VALET_HOME_PATH . '/Nginx/acceptix.test')
+            ->andReturn("# ISOLATED_PHP_VERSION=8.4\nNginx content");
+
+        $this->filesystem
+            ->shouldReceive('exists')
+            ->once()
+            ->with(VALET_HOME_PATH . '/Certificates/acceptix.test.crt')
+            ->andReturnFalse();
+
+        $this->filesystem
+            ->shouldReceive('unlink')
+            ->once()
+            ->with(VALET_HOME_PATH . '/Nginx/acceptix.test');
+
+        $phpFpm->shouldReceive('stopIfUnused')
+            ->with('8.4')
+            ->once();
+
+        $nginx->shouldReceive('restart')
+            ->withNoArgs()
+            ->once();
+
+        $this->config
+            ->shouldReceive('get')
+            ->once()
+            ->with('domain')
+            ->andReturn('test');
+
+        $this->config
+            ->shouldReceive('get')
+            ->with('isolated_versions', [])
+            ->once()
+            ->andReturn(['acceptix' => '/usr/bin/php84']);
+
+        $this->config
+            ->shouldReceive('set')
+            ->with('isolated_versions', [])
+            ->once();
+
+        $this->siteIsolate->unIsolateDirectory('backend');
+    }
 }
